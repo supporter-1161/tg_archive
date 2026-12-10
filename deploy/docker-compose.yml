@@ -1,0 +1,35 @@
+# Стенд на VPS: только отдача статики.
+# Обновление сайта: rsync output/ -> ./site/, пересборка образа не нужна.
+# Наружу порт не открываем: спереди reverse-proxy (TLS) или I2P-туннель.
+
+name: tg-archive
+
+services:
+  web:
+    build: .
+    image: tg-archive-web:1.0
+    container_name: archive-web
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:8080:8080"
+
+    volumes:
+      - ./site:/usr/share/nginx/html:ro
+
+    # Контейнер не может писать никуда, кроме /tmp в памяти.
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

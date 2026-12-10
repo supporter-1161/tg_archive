@@ -36,3 +36,10 @@ manticore/binlog/*
 
 # Бэкапы базы при миграциях
 tg_archive.db.*
+
+# Статика, залитая на VPS (образ её монтирует, в git не нужна)
+deploy/site/
+
+# Временные файлы SQLite
+tg_archive.db-wal
+tg_archive.db-shm
