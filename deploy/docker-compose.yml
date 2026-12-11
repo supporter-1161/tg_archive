@@ -33,3 +33,10 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+
+    # Без ротации docker-логи растут бесконечно.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
