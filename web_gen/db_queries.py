@@ -139,8 +139,14 @@ def _format_message_row(conn, row, config=None):
     # --- ОБРАБОТКА ПУТЕЙ К МЕДИА ---
     if message_dict['media_path']:
         full_media_path = message_dict['media_path']
-        if full_media_path.startswith('media/'):
-            rel_path = full_media_path[6:]  # отрезаем 'media/'
+        # media_path в БД может быть абсолютным (media_dir в конфиге задан
+        # абсолютным путём) — тогда отрезаем корень медиа, иначе относительным
+        # вида "media/topics/..." — отрезаем префикс "media/".
+        media_root = (config or {}).get('storage', {}).get('media_dir', 'media')
+        if os.path.isabs(full_media_path):
+            rel_path = os.path.relpath(full_media_path, media_root)
+        elif full_media_path.startswith('media/'):
+            rel_path = full_media_path[6:]
         else:
             rel_path = full_media_path
 
