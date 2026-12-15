@@ -214,7 +214,9 @@ def create_app() -> Flask:
     @app.get('/healthz')
     def healthz():
         try:
-            r = requests.post(f'{manticore_url}/cli',
+            # /sql?mode=raw, а не /cli: /cli требует manticore-buddy, которого
+            # нет в arm64-образе (HTTP 501), а /sql работает везде.
+            r = requests.post(f'{manticore_url}/sql?mode=raw',
                               data=f"SHOW TABLES LIKE '{index_name}'",
                               headers={'Content-Type': 'text/plain'}, timeout=3)
             ok = r.status_code == 200 and index_name in r.text

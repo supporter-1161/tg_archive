@@ -23,13 +23,16 @@ class ManticoreError(RuntimeError):
 
 
 def manticore_sql(url: str, statement: str):
-    """Выполняет SQL через HTTP /cli. Используется только для DDL.
+    """Выполняет SQL через HTTP /sql?mode=raw. Используется только для DDL.
+
+    /cli работает только при запущенном manticore-buddy, а в arm64-образе
+    его нет (HTTP 501). /sql?mode=raw умеет DDL сам по себе, поэтому он.
 
     Manticore умеет отвечать HTTP 200 и «Query OK» на синтаксически неверный
     DDL (например, старый вариант `CREATE TABLE ... WITH (...)` в 14.x просто
     ничего не создаёт), поэтому проверяем и тело ответа.
     """
-    r = requests.post(f"{url}/cli", data=statement,
+    r = requests.post(f"{url}/sql?mode=raw", data=statement,
                       headers={"Content-Type": "text/plain"}, timeout=30)
     if r.status_code != 200:
         raise ManticoreError(f"{statement.split()[0]}: HTTP {r.status_code} {r.text[:300]}")
@@ -59,7 +62,7 @@ def bulk_insert(url: str, index_name: str, docs: List[Dict]) -> None:
 
 def table_exists(url: str, index_name: str) -> bool:
     try:
-        r = requests.post(f"{url}/cli", data=f"SHOW TABLES LIKE '{index_name}'",
+        r = requests.post(f"{url}/sql?mode=raw", data=f"SHOW TABLES LIKE '{index_name}'",
                           headers={"Content-Type": "text/plain"}, timeout=10)
         return r.status_code == 200 and index_name in r.text
     except requests.RequestException:
@@ -83,7 +86,9 @@ def create_table(url: str, index_name: str) -> None:
 
 
 def collect_docs(db_path: str) -> List[Dict]:
-    conn = sqlite3.connect(db_path)
+    # Только чтение: индексатору писать в БД не нужно, а на хосте с read-only
+    # монтированием SQLite иначе не откроет файл (нужен journal рядом).
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute("""
@@ -127,14 +132,37 @@ def reindex(db_path: str, manticore_url: str, index_name: str) -> int:
     if table_exists(manticore_url, index_name):
         old = f"{index_name}_old"
         manticore_sql(manticore_url, f"DROP TABLE IF EXISTS {old}")
-        # RENAME TABLE ... TO ... (две пары в одном запросе) через /cli молча
+        # RENAME TABLE ... TO ... (две пары в одном запросе) через /sql молча
         # не срабатывает, поэтому два ALTER: окно, когда индекса нет, — доли
         # секунды, и приложение на это время отдаёт «поиск недоступен».
-        manticore_sql(manticore_url, f"ALTER TABLE {index_name} RENAME TO {old}")
-        manticore_sql(manticore_url, f"ALTER TABLE {staging} RENAME TO {index_name}")
-        manticore_sql(manticore_url, f"DROP TABLE IF EXISTS {old}")
+        try:
+            manticore_sql(manticore_url, f"ALTER TABLE {index_name} RENAME TO {old}")
+            manticore_sql(manticore_url, f"ALTER TABLE {staging} RENAME TO {index_name}")
+        except ManticoreError:
+            pass
     else:
-        manticore_sql(manticore_url, f"ALTER TABLE {staging} RENAME TO {index_name}")
+        try:
+            manticore_sql(manticore_url, f"ALTER TABLE {staging} RENAME TO {index_name}")
+        except ManticoreError:
+            pass
+
+    # На части сборок Manticore (arm64-образ без manticore-buddy) RENAME
+    # отвечает «Query OK», но ничего не переименовывает. Тогда пересобираем
+    # таблицу прямо под финальным именем: короткое окно без поиска.
+    if not table_exists(manticore_url, index_name):
+        print("  [~] RENAME не сработал — пересобираю индекс под финальным именем")
+        manticore_sql(manticore_url, f"DROP TABLE IF EXISTS {index_name}")
+        create_table(manticore_url, index_name)
+        for start in range(0, len(docs), BATCH_SIZE):
+            bulk_insert(manticore_url, index_name, docs[start:start + BATCH_SIZE])
+            print(f"  вставлено {min(start + BATCH_SIZE, len(docs))}/{len(docs)}")
+        manticore_sql(manticore_url, f"DROP TABLE IF EXISTS {staging}")
+
+    for leftovers in (f"{index_name}_old",):
+        try:
+            manticore_sql(manticore_url, f"DROP TABLE IF EXISTS {leftovers}")
+        except ManticoreError:
+            pass
 
     if not table_exists(manticore_url, index_name):
         raise ManticoreError(f"индекс {index_name} не появился после замены")
